@@ -2,6 +2,7 @@ import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import {
   formatMoney,
+  parseMoney,
   inTransactionDateRange,
   type Account,
 } from '@penga/shared';
@@ -183,13 +184,9 @@ export class PengaReconciliation extends LitElement {
     }
   }
   private cents() {
-    if (!/^-?\d+(\.\d{1,2})?$/.test(this.balance)) return NaN;
-    const [whole, fraction = ''] = this.balance.replace('-', '').split('.');
-    return (
-      (Number(whole) * 100 + Number(fraction.padEnd(2, '0'))) *
-      (this.balance.startsWith('-') ? -1 : 1)
-    );
+    return parseMoney(this.balance);
   }
+
   override render() {
     const s = this.snapshot;
     const starting =
@@ -231,17 +228,38 @@ export class PengaReconciliation extends LitElement {
         );
       });
     const hidden = chosen.filter((e) => !visible.includes(e));
-    const valid =
-      this.start &&
-      this.closing &&
-      this.start <= this.closing &&
-      (!s?.latest || this.start > s.latest.closingDate) &&
-      Number.isSafeInteger(this.cents()) &&
-      difference === 0 &&
-      chosen.every(eligible) &&
-      !s?.openings.some(
-        (e) => !s.latest && e.date > this.start && e.date <= this.closing,
+    const selectable = visible.filter(eligible);
+    const selectedVisible = selectable.filter((e) => this.selected.has(e.id));
+    const allSelected =
+      selectable.length > 0 && selectedVisible.length === selectable.length;
+    const issues: string[] = [];
+    if (!this.start || !this.closing)
+      issues.push('Enter the statement start and closing dates.');
+    else if (this.start > this.closing)
+      issues.push('The statement start must be on or before the closing date.');
+    else if (s?.latest && this.start <= s.latest.closingDate)
+      issues.push(
+        'The statement start must follow the latest completed statement.',
       );
+    if (!Number.isSafeInteger(this.cents()))
+      issues.push(
+        'Enter a valid closing balance with up to two decimal places (for example 1234.56 or 1234,56).',
+      );
+    else if (difference !== 0)
+      issues.push('The difference must be zero to complete reconciliation.');
+    if (!chosen.every(eligible))
+      issues.push(
+        'Deselect entries that are no longer eligible, including entries after the closing date.',
+      );
+    if (
+      s?.openings.some(
+        (e) => !s.latest && e.date > this.start && e.date <= this.closing,
+      )
+    )
+      issues.push(
+        'The opening balance must be dated on or before the statement start.',
+      );
+    const valid = issues.length === 0;
     return html`<h2>Statement reconciliation</h2>
       <p>
         Compare one account with its statement. Older outstanding entries remain
@@ -292,7 +310,7 @@ export class PengaReconciliation extends LitElement {
                   closing: ${formatMoney(starting + movement)} | Statement:
                   ${Number.isFinite(this.cents()) ? formatMoney(this.cents()) : 'Enter balance'}
                   | Difference:
-                  ${Number.isFinite(difference) ? formatMoney(difference) : '-'}
+                  ${Number.isFinite(difference) ? formatMoney(difference) : 'Enter a valid closing balance'}
                 </p>
                 ${!s.latest && !s.openings.length ? html`<p>Starting from zero. Record a genuine opening balance using the account form before reconciling if needed.</p>` : ''}
                 <p>
@@ -300,6 +318,13 @@ export class PengaReconciliation extends LitElement {
                   statement balance do not match. Review the statement,
                   selection, dates and opening balance.
                 </p>
+                ${
+                  issues.length
+                    ? html`<ul aria-live="polite">
+                        ${issues.map((issue) => html`<li>${issue}</li>`)}
+                      </ul>`
+                    : ''
+                }
                 <button
                   ?disabled=${!valid || this.busy}
                   @click=${() => this.save()}
@@ -353,7 +378,28 @@ export class PengaReconciliation extends LitElement {
                 <table>
                   <thead>
                     <tr>
-                      <th>Select</th>
+                      <th>
+                        <label>
+                          <input
+                            type="checkbox"
+                            aria-label="Select all filtered eligible transactions"
+                            .checked=${allSelected}
+                            .indeterminate=${selectedVisible.length > 0 && !allSelected}
+                            ?disabled=${!selectable.length || this.busy}
+                            @change=${(event: Event) => {
+                              const checked = (event.target as HTMLInputElement)
+                                .checked;
+                              const next = new Set(this.selected);
+                              for (const entry of visible) {
+                                if (!checked) next.delete(entry.id);
+                                else if (eligible(entry)) next.add(entry.id);
+                              }
+                              this.selected = next;
+                            }}
+                          />
+                          Select all filtered
+                        </label>
+                      </th>
                       <th>Date</th>
                       <th>Payee</th>
                       <th>Status</th>

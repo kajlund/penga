@@ -185,3 +185,73 @@ test('selectable entries are listed in the same order as they are recorded', asy
     'Later recorded entry on same day',
   ]);
 });
+
+test('bulk selection respects filters and eligibility and comma balance completes November', async () => {
+  globalThis.fetch = async () => new Response(JSON.stringify({ data: [] }));
+  component = document.createElement('penga-reconciliation');
+  document.body.append(component);
+  await new Promise((r) => setTimeout(r, 0));
+  const entry = (id, extra = {}) => ({
+    id,
+    date: '2026-11-05',
+    payee: 'November',
+    amountCents: -100,
+    isCleared: false,
+    voidedAt: null,
+    reconciliationId: null,
+    ...extra,
+  });
+  const latest = {
+    id: 'oct',
+    closingDate: '2026-10-31',
+    closingBalanceCents: 10000,
+  };
+  component.snapshot = {
+    entries: [
+      entry('a'),
+      entry('b'),
+      entry('hidden', { payee: 'Other' }),
+      entry('old', { reconciliationId: 'oct' }),
+      entry('void', { voidedAt: '2026-11-06' }),
+      entry('future', { date: '2026-12-01' }),
+      entry('opening', { payee: 'Opening Balance' }),
+    ],
+    history: [],
+    latest,
+    openings: [],
+  };
+  component.start = '2026-11-01';
+  component.closing = '2026-11-30';
+  component.balance = ' 97,00 ';
+  component.selected = new Set(['hidden']);
+  component.search = 'November';
+  await component.updateComplete;
+  const header = () => component.shadowRoot.querySelector('thead input');
+  header().click();
+  await component.updateComplete;
+  assert.deepEqual([...component.selected].sort(), ['a', 'b', 'hidden']);
+  assert.equal(header().checked, true);
+  const complete = [...component.shadowRoot.querySelectorAll('button')].find(
+    (b) => b.textContent.includes('Complete reconciliation'),
+  );
+  assert.equal(complete.disabled, false);
+  component.shadowRoot.querySelector('tbody input').click();
+  await component.updateComplete;
+  assert.equal(header().indeterminate, true);
+  header().click();
+  await component.updateComplete;
+  header().click();
+  await component.updateComplete;
+  assert.deepEqual([...component.selected], ['hidden']);
+  component.balance = 'invalid';
+  await component.updateComplete;
+  assert.match(
+    component.shadowRoot.textContent,
+    /Enter a valid closing balance/,
+  );
+  assert.equal(complete.disabled, true);
+  component.balance = '97,001';
+  assert.ok(Number.isNaN(component.cents()));
+  component.balance = '-0,01';
+  assert.equal(component.cents(), -1);
+});
